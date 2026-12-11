@@ -3,8 +3,8 @@ package io.github.kotlinmania.hyperutil.client.legacy.exec
 
 import io.github.kotlinmania.hyper.rt.Executor
 import io.github.kotlinmania.rustlang.alloc.boxed.pin
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.fmt.Error
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugStructNew
 import io.github.kotlinmania.rustlang.core.pin.Pin
 import io.github.kotlinmania.rustlang.core.result.Result
 
@@ -51,7 +51,7 @@ public sealed class Exec {
 
     public open fun fmt(f: StringBuilder): Result<Unit, Error> =
         run {
-            debugStructNew(f, "Exec").finish()
+            DebugStruct(f, "Exec").finish()
             Result.Ok<Unit, Error>(Unit)
         }
 

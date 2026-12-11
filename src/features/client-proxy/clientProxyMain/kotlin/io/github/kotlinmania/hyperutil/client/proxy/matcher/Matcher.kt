@@ -15,8 +15,8 @@ import io.github.kotlinmania.rustlang.alloc.vec.Vec
 import io.github.kotlinmania.rustlang.alloc.vec.new
 import io.github.kotlinmania.rustlang.core.char.methods.eqIgnoreAsciiCase
 import io.github.kotlinmania.rustlang.core.clone.clone
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.fmt.Error
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugStructNew
 import io.github.kotlinmania.rustlang.core.io.write.Write
 import io.github.kotlinmania.rustlang.core.mem.NativeHandleTypeLayout
 import io.github.kotlinmania.rustlang.core.net.ipaddr.IpAddr
@@ -72,7 +72,7 @@ public open class Matcher(
     }
 
     public open fun fmt(f: StringBuilder): Result<Unit, Error> {
-        val b = debugStructNew(f, "Matcher")
+        val b = DebugStruct(f, "Matcher")
         when (val matchVal = this.http) {
             null -> {}
             else -> {
@@ -203,7 +203,7 @@ public open class Intercept(
 
     public open fun fmt(f: StringBuilder): Result<Unit, Error> =
         run {
-            debugStructNew(f, "Intercept").field("uri", this.uri).finish()
+            DebugStruct(f, "Intercept").field("uri", this.uri).finish()
             Result.Ok<Unit, Error>(Unit)
         }
 

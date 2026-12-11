@@ -2,8 +2,8 @@
 package io.github.kotlinmania.hyperutil.client.legacy.timer
 
 import io.github.kotlinmania.hyper.rt.timer.Sleep
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.fmt.Error
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugStructNew
 import io.github.kotlinmania.rustlang.core.pin.Pin
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.time.Duration
@@ -22,7 +22,7 @@ public open class Timer(
 
     public open fun fmt(f: StringBuilder): Result<Unit, Error> =
         run {
-            debugStructNew(f, "Timer").finish()
+            DebugStruct(f, "Timer").finish()
             Result.Ok<Unit, Error>(Unit)
         }
 

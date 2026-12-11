@@ -7,8 +7,8 @@ import io.github.kotlinmania.rustlang.alloc.rcs.arc.Weak
 import io.github.kotlinmania.rustlang.alloc.vec.Vec
 import io.github.kotlinmania.rustlang.alloc.vec.new
 import io.github.kotlinmania.rustlang.core.clone.clone
+import io.github.kotlinmania.rustlang.core.fmt.DebugTuple
 import io.github.kotlinmania.rustlang.core.fmt.Error
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugTupleNew
 import io.github.kotlinmania.rustlang.core.mem.FieldSpec
 import io.github.kotlinmania.rustlang.core.mem.NativeHandleTypeLayout
 import io.github.kotlinmania.rustlang.core.mem.PrimitiveLayouts
@@ -357,7 +357,7 @@ public open class Cached<S> internal constructor(
 
     public open fun fmt(f: StringBuilder): Result<Unit, Error> =
         run {
-            debugTupleNew(f, "Cached").field(this.inner!!).finish()
+            DebugTuple(f, "Cached").field(this.inner!!).finish()
             Result.Ok<Unit, Error>(Unit)
         }
 
