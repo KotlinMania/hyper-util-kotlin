@@ -64,6 +64,7 @@ tracing-subscriber-kotlin = { module = "io.github.kotlinmania:tracing-subscriber
 hyper-util-commonMain = [
   "kotlinx-coroutines-core",
   "collections-immutable",
+  "rust-lang-kotlin",
 ]
 rust-lang-commonMain = [
   "rust-lang-kotlin",

@@ -2,8 +2,8 @@ package io.github.kotlinmania.hyperutil.client.legacy.connect
 
 import io.github.kotlinmania.http.extensions.Extensions
 import io.github.kotlinmania.rustlang.core.clone.clone
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.fmt.Error
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugStructNew
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.sync.atomic.AtomicBool
 import io.github.kotlinmania.rustlang.core.sync.atomic.Ordering
@@ -156,7 +156,7 @@ public open class Extra(
 
     public open fun fmt(f: StringBuilder): Result<Unit, Error> =
         run {
-            debugStructNew(f, "Extra").finish()
+            DebugStruct(f, "Extra").finish()
             Result.Ok<Unit, Error>(Unit)
         }
 

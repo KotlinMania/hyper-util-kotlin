@@ -83,7 +83,7 @@ public class HttpInlineTests {
 
     @kotlin.test.Test
     public fun tcpKeepaliveRetriesConfig() {
-        val kac = Unit.let { structBase2 -> TcpKeepaliveConfig(time = structBase2.time, interval = structBase2.interval, retries = 3) }
+        val kac = Unit.let { structBase2 -> TcpKeepaliveConfig(time = structBase2.time, interval = structBase2.interval, retries = 3u) }
         when (val matchVal = kac.intoTcpkeepalive()) {
             null -> {
                 error("test failed")

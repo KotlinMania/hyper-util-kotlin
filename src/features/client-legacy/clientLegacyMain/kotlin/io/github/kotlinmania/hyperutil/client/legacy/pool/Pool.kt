@@ -16,7 +16,7 @@ import io.github.kotlinmania.rustlang.alloc.rcs.arc.Weak
 import io.github.kotlinmania.rustlang.alloc.vec.Vec
 import io.github.kotlinmania.rustlang.core.clone.clone
 import io.github.kotlinmania.rustlang.core.convert.Infallible
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugStructNew
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.fmt.fmt
 import io.github.kotlinmania.rustlang.core.mem.kmCompareValues
 import io.github.kotlinmania.rustlang.core.pin.Pin
@@ -636,7 +636,7 @@ public fun <T : Poolable<T>, K> Pooled<T, K>.drop() {
 
 public fun <T : Poolable<T>, K> Pooled<T, K>.fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
     run {
-        debugStructNew(f, "Pooled").field("key", this.key).finish()
+        DebugStruct(f, "Pooled").field("key", this.key).finish()
         Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
     }
 

@@ -42,9 +42,9 @@ import io.github.kotlinmania.rustlang.core.mem.StructTypeLayout
 // import http.Uri
 // import io.github.kotlinmania.rustlang.core.io.error.Error
 // import io.github.kotlinmania.rustlang.core.result.Result
+// import io.github.kotlinmania.rustlang.core.task.Context
 // import io.github.kotlinmania.rustlang.std.net.SocketAddr
 // import io.github.kotlinmania.rustlang.std.pin.Pin
-// import io.github.kotlinmania.rustlang.std.task.Context
 // import io.github.kotlinmania.rustlang.std.task.Poll
 // import tokio.net.TcpStream
 // import towerservice.Service

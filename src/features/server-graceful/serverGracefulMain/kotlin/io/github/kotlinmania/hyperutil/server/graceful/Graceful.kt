@@ -2,8 +2,8 @@
 package io.github.kotlinmania.hyperutil.server.graceful
 
 import io.github.kotlinmania.pinprojectlite.pinProject
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.fmt.Error
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugStructNew
 import io.github.kotlinmania.rustlang.core.fmt.fmt
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.task.poll.Poll
@@ -73,7 +73,7 @@ public open class GracefulShutdown internal constructor(
 
     public open fun fmt(f: StringBuilder): Result<Unit, Error> =
         run {
-            debugStructNew(f, "GracefulShutdown").finish()
+            DebugStruct(f, "GracefulShutdown").finish()
             Result.Ok<Unit, Error>(Unit)
         }
 
@@ -122,7 +122,7 @@ public open class Watcher internal constructor(
 
     public open fun fmt(f: StringBuilder): Result<Unit, Error> =
         run {
-            debugStructNew(f, "GracefulWatcher").finish()
+            DebugStruct(f, "GracefulWatcher").finish()
             Result.Ok<Unit, Error>(Unit)
         }
 
@@ -139,7 +139,7 @@ public fun <Output, C, F : Future<Output>> GracefulConnectionFuture.Companion.ne
 
 public fun <Output, C, F : Future<Output>> GracefulConnectionFuture<C, F>.fmt(f: StringBuilder): Result<Unit, Error> =
     run {
-        debugStructNew(f, "GracefulConnectionFuture").finish()
+        DebugStruct(f, "GracefulConnectionFuture").finish()
         Result.Ok<Unit, Error>(Unit)
     }
 

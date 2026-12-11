@@ -8,7 +8,7 @@ import io.github.kotlinmania.rustlang.alloc.boxed.pin
 import io.github.kotlinmania.rustlang.alloc.rcs.arc.Weak
 import io.github.kotlinmania.rustlang.core.clone.clone
 import io.github.kotlinmania.rustlang.core.error.Error
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugTupleNew
+import io.github.kotlinmania.rustlang.core.fmt.DebugTuple
 import io.github.kotlinmania.rustlang.core.mem.FieldSpec
 import io.github.kotlinmania.rustlang.core.mem.PrimitiveLayouts
 import io.github.kotlinmania.rustlang.core.mem.ReprKind
@@ -367,7 +367,7 @@ public sealed class State<F, S> {
             is State.Made<*, *> -> {
                 val (svc, _) = this as State.Made<F, S>
                 run {
-                    debugTupleNew(f, "Made").field(svc).finish()
+                    DebugTuple(f, "Made").field(svc).finish()
                     Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
                 }
             }

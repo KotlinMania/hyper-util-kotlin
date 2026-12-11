@@ -20,8 +20,8 @@ import io.github.kotlinmania.pinprojectlite.pinProject
 import io.github.kotlinmania.rustlang.alloc.boxed.pin
 import io.github.kotlinmania.rustlang.alloc.ffi.cstr.CString
 import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugStructNew
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugTupleNew
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
+import io.github.kotlinmania.rustlang.core.fmt.DebugTuple
 import io.github.kotlinmania.rustlang.core.io.error.ErrorKind
 import io.github.kotlinmania.rustlang.core.marker.PhantomData
 import io.github.kotlinmania.rustlang.core.mem.PrimitiveLayouts
@@ -307,7 +307,7 @@ public open class HttpConnector<R>(
     // R: Debug required for now to allow adding it to debug output later...
     public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         run {
-            debugStructNew(f, "HttpConnector").finish()
+            DebugStruct(f, "HttpConnector").finish()
             Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
         }
 
@@ -577,7 +577,7 @@ public open class ConnectError(
     public var cause: StdError?,
 ) : StdError {
     public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
-        val b = debugTupleNew(f, "ConnectError")
+        val b = DebugTuple(f, "ConnectError")
         b.field(this.msg)
         when (val matchVal = this.addr) {
             null -> {}

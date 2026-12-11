@@ -37,8 +37,8 @@ import io.github.kotlinmania.hyperutil.client.legacy.pool.checkout
 import io.github.kotlinmania.rustlang.alloc.boxed.pin
 import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
 import io.github.kotlinmania.rustlang.core.clone.clone
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugStructNew
-import io.github.kotlinmania.rustlang.core.fmt.builders.debugTupleNew
+import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
+import io.github.kotlinmania.rustlang.core.fmt.DebugTuple
 import io.github.kotlinmania.rustlang.core.mem.drop
 import io.github.kotlinmania.rustlang.core.mem.take
 import io.github.kotlinmania.rustlang.core.pin.Pin
@@ -82,7 +82,7 @@ public open class Client<C, B> internal constructor(
 
     public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         run {
-            debugStructNew(f, "Client").finish()
+            DebugStruct(f, "Client").finish()
             Result.Ok<Unit, io.github.kotlinmania.rustlang.core.fmt.Error>(Unit)
         }
 
@@ -122,7 +122,7 @@ public open class Error(
 ) : StdError {
     // ==== impl Error ====
     public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
-        val f1 = debugTupleNew(f, "hyper_util::client::legacy::Error")
+        val f1 = DebugTuple(f, "hyper_util::client::legacy::Error")
         f1.field(this.kind)
         when (val matchVal = this.source) {
             null -> {}
@@ -884,7 +884,7 @@ public open class Builder(
 
     public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> =
         run {
-            debugStructNew(f, "Builder")
+            DebugStruct(f, "Builder")
                 .field("client_config", this.clientConfig)
                 .field("pool_config", this.poolConfig)
                 .finish()
