@@ -27,10 +27,10 @@ public fun <S, Req> Oneshot<S, Req>.poll(cx: Context): Poll<Result<Response, Err
             is OneshotProj.Called -> {
                 val fut1 = thisRef.fut
                 val res = when (val tryResult = ready(fut1.poll(cx))) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err(tryResult.errValue()) }
-                this.set(Oneshot.Done)
+                this.set(Oneshot.Done())
                 return Poll.Ready(Result.Ok(res))
             }
-            OneshotProj.Done -> error("polled after complete")
+            is OneshotProj.Done -> error("polled after complete")
         }
     }
 }

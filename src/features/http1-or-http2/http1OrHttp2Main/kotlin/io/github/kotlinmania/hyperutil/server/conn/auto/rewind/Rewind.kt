@@ -25,7 +25,9 @@ public open class Rewind<T>(
 ) {
     override fun toString(): String = "Rewind(pre=$pre, inner=$inner)"
 
-    public companion object
+    public companion object {
+        public fun <T> newBuffered(io: T, buf: Bytes): Rewind<T> = Rewind(pre = buf, inner = io)
+    }
 }
 
 public fun <T> Rewind<T>.pollRead(cx: Context, buf: ReadBufCursor): Poll<Result<Unit, Error>> where T : Read<T> {
