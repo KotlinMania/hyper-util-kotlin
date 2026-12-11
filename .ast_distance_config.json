@@ -1,0 +1,23 @@
+{
+  "type": "port",
+  "name": "hyper-util-kotlin",
+  "source": {
+    "path": "tmp/hyper-util-0.1.22/src",
+    "lang": "rust"
+  },
+  "target": {
+    "path": "src/common/commonMain/kotlin/io/github/kotlinmania/hyperutil",
+    "lang": "kotlin"
+  },
+  "checks": {
+    "deep": true,
+    "missing": true,
+    "todos": true,
+    "lint": true
+  },
+  "reexport_modules": [
+    "lib",
+    "lib.rs",
+    "hyper-util/src/lib.rs"
+  ]
+}

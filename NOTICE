@@ -1,0 +1,7 @@
+hyper-util-kotlin
+
+This Kotlin Multiplatform port takes the upstream Rust crate files from:
+  https://github.com/hyperium/hyper-util
+
+Upstream files mirrored here:
+  LICENSE - copied unchanged from the upstream hyper-util 0.1.22 crate.
