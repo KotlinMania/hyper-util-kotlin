@@ -18,7 +18,6 @@ import io.github.kotlinmania.rustlang.core.clone.clone
 import io.github.kotlinmania.rustlang.core.convert.Infallible
 import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.fmt.fmt
-import io.github.kotlinmania.rustlang.core.mem.kmCompareValues
 import io.github.kotlinmania.rustlang.core.pin.Pin
 import io.github.kotlinmania.rustlang.core.result.Result
 import io.github.kotlinmania.rustlang.core.slice.len
@@ -523,7 +522,7 @@ public fun <T : Poolable<T>, K> PoolInner<T, K>.spawnIdleInterval(poolRef: Mutex
                 timer
             }
         }
-    val dur2 = (if (kmCompareValues(dur1, MIN_CHECK) >= 0) dur1 else MIN_CHECK)
+    val dur2 = dur1.max(MIN_CHECK)
     val (tx, rx) = channel()
     this.idleIntervalRef = tx
     val interval = IdleTask(timer = timer1.clone(), duration = dur2, pool = WeakOpt.downgrade(poolRef), poolDropNotifier = rx)
