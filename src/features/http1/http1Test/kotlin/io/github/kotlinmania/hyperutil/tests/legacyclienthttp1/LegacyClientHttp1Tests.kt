@@ -1,15 +1,16 @@
 // port-lint: tests tests/legacy_client_http1.rs
 @file:OptIn(ExperimentalUnsignedTypes::class)
 
-package io.github.kotlinmania.hyperutil.legacyclienthttp1
+package io.github.kotlinmania.hyperutil.tests.legacyclienthttp1
 
+import io.github.kotlinmania.futureschannel.Oneshot
 import io.github.kotlinmania.futureschannel.mpsc
+import io.github.kotlinmania.futureschannel.mpsc.Sender
 import io.github.kotlinmania.futureschannel.mpsc.channel
-import io.github.kotlinmania.futureschannel.oneshot
 import io.github.kotlinmania.futuresutil.Stream
+import io.github.kotlinmania.futuresutil.TryFutureExt
 import io.github.kotlinmania.futuresutil.future
 import io.github.kotlinmania.futuresutil.future.FutureExt
-import io.github.kotlinmania.futuresutil.future.TryFutureExt
 import io.github.kotlinmania.futuresutil.future.join
 import io.github.kotlinmania.futuresutil.future.select
 import io.github.kotlinmania.futuresutil.stream.StreamExt
@@ -18,22 +19,32 @@ import io.github.kotlinmania.httpbodyutil.Empty
 import io.github.kotlinmania.httpbodyutil.StreamBody
 import io.github.kotlinmania.hyper.Request
 import io.github.kotlinmania.hyper.StatusCode
+import io.github.kotlinmania.hyper.Uri
 import io.github.kotlinmania.hyper.body.Bytes
 import io.github.kotlinmania.hyper.body.Frame
+import io.github.kotlinmania.hyper.rt.io.ReadBufCursor
+import io.github.kotlinmania.hyper.rt.io.pollFlush
+import io.github.kotlinmania.hyper.rt.io.pollRead
+import io.github.kotlinmania.hyper.rt.io.pollShutdown
+import io.github.kotlinmania.hyper.rt.io.pollWrite
+import io.github.kotlinmania.hyper.rt.io.pollWriteVectored
+import io.github.kotlinmania.hyper.service.service.pollReady
 import io.github.kotlinmania.hyper.upgrade.on
 import io.github.kotlinmania.hyperutil.client.legacy.Client
+import io.github.kotlinmania.hyperutil.client.legacy.connect.Connected
+import io.github.kotlinmania.hyperutil.client.legacy.connect.Connection
 import io.github.kotlinmania.hyperutil.client.legacy.connect.HttpConnector
-import io.github.kotlinmania.hyperutil.client.legacy.connect.captureConnection
-import io.github.kotlinmania.hyperutil.legacyclienthttp1.testutils.DebugConnector
-import io.github.kotlinmania.hyperutil.legacyclienthttp1.testutils.DebugStream
-import io.github.kotlinmania.hyperutil.legacyclienthttp1.testutils.runtime
 import io.github.kotlinmania.hyperutil.rt.TokioExecutor
+import io.github.kotlinmania.hyperutil.rt.TokioIo
 import io.github.kotlinmania.prettyenvlogger.tryInit
 import io.github.kotlinmania.rustlang.alloc.boxed.pin
+import io.github.kotlinmania.rustlang.alloc.io.read.Read
 import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
 import io.github.kotlinmania.rustlang.alloc.vec.Vec
-import io.github.kotlinmania.rustlang.alloc.vec.new
 import io.github.kotlinmania.rustlang.core.clone.clone
+import io.github.kotlinmania.rustlang.core.io.error.Error
+import io.github.kotlinmania.rustlang.core.io.ioslice.IoSlice
+import io.github.kotlinmania.rustlang.core.io.write.Write
 import io.github.kotlinmania.rustlang.core.mem.PrimitiveLayouts
 import io.github.kotlinmania.rustlang.core.mem.drop
 import io.github.kotlinmania.rustlang.core.mem.get
@@ -46,16 +57,184 @@ import io.github.kotlinmania.rustlang.core.sync.atomic.AtomicUsize
 import io.github.kotlinmania.rustlang.core.sync.atomic.Ordering
 import io.github.kotlinmania.rustlang.core.sync.atomic.fetchAdd
 import io.github.kotlinmania.rustlang.core.sync.atomic.load
+import io.github.kotlinmania.rustlang.core.sync.atomic.new
 import io.github.kotlinmania.rustlang.core.task.poll.Poll
+import io.github.kotlinmania.rustlang.core.task.wake.Context
 import io.github.kotlinmania.rustlang.core.time.Duration
 import io.github.kotlinmania.rustlang.std.future.pollFn
 import io.github.kotlinmania.rustlang.std.net.TcpListener
 import io.github.kotlinmania.rustlang.std.thread.functions.spawn
+import io.github.kotlinmania.tokio.io.AsyncRead
 import io.github.kotlinmania.tokio.io.AsyncReadExt
+import io.github.kotlinmania.tokio.io.AsyncWrite
 import io.github.kotlinmania.tokio.io.AsyncWriteExt
+import io.github.kotlinmania.tokio.io.ReadBuf
+import io.github.kotlinmania.tokio.net.TcpStream
+import io.github.kotlinmania.tokio.runtime.Builder
+import io.github.kotlinmania.tokio.runtime.Runtime
 import io.github.kotlinmania.tokio.time.sleep
+import io.github.kotlinmania.towerservice.Service
 
-internal fun s(buf: List<UByte>): String = fromUtf8(buf).expect("from_utf8")
+public typealias Response = DebugStream
+
+public typealias Future = Pin<Future<Result<Response, Error>>>
+
+public fun runtime(): Runtime {
+    return Builder.newCurrentThread().enableAll().build().expect("new rt")
+}
+
+public open class DebugConnector internal constructor(
+    public var http: HttpConnector,
+    closesCtorArg: Sender<Unit>,
+    public var connects: AtomicUsize,
+    public var isProxy: Boolean,
+    public var alpnH2: Boolean,
+) : Service<Uri> {
+    public var closes: Sender<Unit> = closesCtorArg
+        internal set
+
+    public open fun clone(): DebugConnector = DebugConnector(http, closes, connects, isProxy, alpnH2)
+
+    public open fun proxy(): DebugConnector {
+        val selfMut = this.clone()
+        selfMut.isProxy = true
+        return selfMut
+    }
+
+    public open fun pollReady(cx: Context): Poll<Result<Unit, Error>> {
+        // don't forget to check inner service is ready :)
+        return this.http.pollReady(cx)
+    }
+
+    public override fun call(dst: Uri): Pin<Future> {
+        this.connects.fetchAdd(1, Ordering.SeqCst)
+        val closes = this.closes.clone()
+        val isProxy = this.isProxy
+        val isAlpnH2 = this.alpnH2
+        return Box.pin(this.http.call(dst).mapOk({ tcp -> DebugStream(tcp = tcp, onDrop = closes, isAlpnH2 = isAlpnH2, isProxy = isProxy) }))
+    }
+
+    public companion object {
+        public operator fun invoke(
+            http: HttpConnector,
+            closes: Sender<Unit>,
+            connects: AtomicUsize,
+            isProxy: Boolean,
+            alpnH2: Boolean,
+        ): DebugConnector = DebugConnector(
+            http = http,
+            closesCtorArg = closes,
+            connects = connects,
+            isProxy = isProxy,
+            alpnH2 = alpnH2,
+        )
+
+        public fun new(): DebugConnector {
+            val http = HttpConnector.new()
+            val (tx, _) = channel(10)
+            return DebugConnector.withHttpAndCloses(http, tx)
+        }
+
+        public fun withHttpAndCloses(http: HttpConnector, closes: Sender<Unit>): DebugConnector {
+            return DebugConnector(http = http, closes = closes, connects = AtomicUsize.new(0), isProxy = false, alpnH2 = false)
+        }
+    }
+}
+
+public open class DebugStream internal constructor(
+    tcpCtorArg: TokioIo<TcpStream>,
+    onDropCtorArg: Sender<Unit>,
+    public var isAlpnH2: Boolean,
+    public var isProxy: Boolean,
+) : Connection,
+    io.github.kotlinmania.hyper.rt.io.Read<DebugStream>,
+    io.github.kotlinmania.hyper.rt.io.Write<DebugStream>,
+    AsyncWrite,
+    AsyncRead,
+    AutoCloseable {
+    public var tcp: TokioIo<TcpStream> = tcpCtorArg
+        internal set
+
+    public var onDrop: Sender<Unit> = onDropCtorArg
+        internal set
+
+    override fun close() {
+        this.drop()
+    }
+
+    public override fun byRef(): DebugStream = this
+
+    public open fun drop() {
+        this.onDrop.trySend(Unit)
+    }
+
+    public open fun connected(): Connected {
+        val connected = this.tcp.connected().proxy(this.isProxy)
+        return if (this.isAlpnH2) {
+            connected.negotiatedH2()
+        } else {
+            connected
+        }
+    }
+
+    public override fun pollRead(cx: Context, buf: ReadBufCursor): Poll<Result<Unit, Error>> {
+        return Pin.new(this.tcp).pollRead(cx, buf)
+    }
+
+    public override fun pollWrite(cx: Context, buf: List<UByte>): Poll<Result<Int, Error>> {
+        return Pin.new(this.tcp).pollWrite(cx, buf)
+    }
+
+    public override fun pollFlush(cx: Context): Poll<Result<Unit, Error>> {
+        return Pin.new(this.tcp).pollFlush(cx)
+    }
+
+    public override fun pollShutdown(cx: Context): Poll<Result<Unit, Error>> {
+        return Pin.new(this.tcp).pollShutdown(cx)
+    }
+
+    public override fun isWriteVectored(): Boolean {
+        return this.tcp.isWriteVectored()
+    }
+
+    public override fun pollWriteVectored(cx: Context, bufs: List<IoSlice>): Poll<Result<Int, Error>> {
+        return Pin.new(this.tcp).pollWriteVectored(cx, bufs)
+    }
+
+    public open fun pollShutdownAsyncWrite(cx: Context): Poll<Result<Unit, io.github.kotlinmania.tokio.io.Error>> {
+        return Pin.new(this.tcp.innerMut()).pollShutdown(cx)
+    }
+
+    public open fun pollFlushAsyncWrite(cx: Context): Poll<Result<Unit, io.github.kotlinmania.tokio.io.Error>> {
+        return Pin.new(this.tcp.innerMut()).pollFlush(cx)
+    }
+
+    public open fun pollWriteAsyncWrite(cx: Context, buf: List<UByte>): Poll<Result<Int, io.github.kotlinmania.tokio.io.Error>> {
+        return Pin.new(this.tcp.innerMut()).pollWrite(cx, buf)
+    }
+
+    public open fun pollRead(cx: Context, buf: ReadBuf): Poll<io.github.kotlinmania.tokio.io.Result<Unit>> {
+        return Pin.new(this.tcp.innerMut()).pollRead(cx, buf)
+    }
+
+    public companion object {
+        public operator fun invoke(
+            tcp: TokioIo<TcpStream>,
+            onDrop: Sender<Unit>,
+            isAlpnH2: Boolean,
+            isProxy: Boolean,
+        ): DebugStream = DebugStream(
+            tcpCtorArg = tcp,
+            onDropCtorArg = onDrop,
+            isAlpnH2 = isAlpnH2,
+            isProxy = isProxy,
+        )
+    }
+}
+
+internal fun s(buf: List<UByte>): String {
+    return fromUtf8(buf).expect("from_utf8")
+}
 
 public class LegacyClientHttp1Tests {
     @kotlin.test.Test
@@ -66,8 +245,8 @@ public class LegacyClientHttp1Tests {
         val addr = server.localAddr().unwrap()
         val rt = runtime()
         val (closesTx, closes) = channel<Unit>(10)
-        val client = Client.builder(rt.TokioExecutor.new()).build(DebugConnector.withHttpAndCloses(HttpConnector.new(), closesTx))
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val client = Client.builder(TokioExecutor.new()).build(DebugConnector.withHttpAndCloses(HttpConnector.new(), closesTx))
+        val (tx1, rx1) = Oneshot.channel()
         spawn({
             var sock = server.accept().unwrap().first
             sock.setReadTimeout(Duration.fromSecs(5uL)).unwrap()
@@ -79,24 +258,16 @@ public class LegacyClientHttp1Tests {
             sock.writeAll(body)
             tx1.send(Unit)
         })
-        val req =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(Empty.new())
-                .unwrap()
-        val res =
-            client.request(req).mapOk({ res ->
-                check(res.status() == StatusCode.OK)
-            })
+        val req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
+        val res = client.request(req).mapOk({ res ->
+            check(res.status() == StatusCode.OK)
+        })
         val rx = rx1
-        rt.blockOn(
-            run {
-                val (res1, _) = join(res, rx)
-                res1.unwrap()
-                sleep(Duration.fromSecs(1uL))
-            },
-        )
+        rt.blockOn(run {
+            val (res1, _) = join(res, rx)
+            res1.unwrap()
+            sleep(Duration.fromSecs(1uL))
+        })
         rt.blockOn(closes.intoFuture()).first.expect("closes")
     }
 
@@ -106,38 +277,31 @@ public class LegacyClientHttp1Tests {
         val server = io.github.kotlinmania.tokio.net.TcpListener.bind("127.0.0.1:0").unwrap()
         val addr = server.localAddr().unwrap()
         var (closesTx, closes) = channel(10)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
-        val t1 =
-            io.github.kotlinmania.tokio.spawn(run {
-                val sock = server.accept().unwrap().first
-                val buf = MutableList(4096) { 0 }
-                sock.read(buf).expect("read 1")
-                val body = UByteArray(64) { 120u.toUByte() }
-                val headers = RustAllocString.from("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\n\r\n")
-                sock.writeAll(headers.asBytes()).expect("write head")
-                sock.writeAll(body).expect("write body")
-                tx1.send(Unit)
-                // prevent this thread from closing until end of test, so the connection
-                // stays open and idle until Client is dropped
-                when (val matchVal = sock.read(buf)) {
-                    is Result.Ok -> {
-                        val n = matchVal.okValue()
-                        check(n == 0)
-                    }
-                    else -> {}
+        val (tx1, rx1) = Oneshot.channel()
+        val t1 = io.github.kotlinmania.tokio.spawn(run {
+            var sock = server.accept().unwrap().first
+            val buf = MutableList(4096) { 0 }
+            sock.read(buf).expect("read 1")
+            val body = UByteArray(64) { 120u.toUByte() }
+            val headers = RustAllocString.from("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\n\r\n")
+            sock.writeAll(headers.asBytes()).expect("write head")
+            sock.writeAll(body).expect("write body")
+            tx1.send(Unit)
+            // prevent this thread from closing until end of test, so the connection
+            // stays open and idle until Client is dropped
+            when (val matchVal = sock.read(buf)) {
+                is Result.Ok -> {
+                    val n = matchVal.okValue()
+                    check(n == 0)
                 }
-            })
+                else -> {}
+            }
+        })
         val client = Client.builder(TokioExecutor.new()).build(DebugConnector.withHttpAndCloses(HttpConnector.new(), closesTx))
-        val req =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(Empty.new())
-                .unwrap()
-        val res =
-            client.request(req).mapOk({ res ->
-                check(res.status() == StatusCode.OK)
-            })
+        val req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
+        val res = client.request(req).mapOk({ res ->
+            check(res.status() == StatusCode.OK)
+        })
         val rx = rx1
         val (res1, _) = join(res, rx)
         res1.unwrap()
@@ -161,7 +325,7 @@ public class LegacyClientHttp1Tests {
         val server = TcpListener.bind("127.0.0.1:0").unwrap()
         val addr = server.localAddr().unwrap()
         val (closesTx, closes) = channel(10)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
         val (clientDropTx, clientDropRx) = io.github.kotlinmania.rustlang.std.sync.mpsc.channel<Unit>()
         spawn({
             var sock = server.accept().unwrap().first
@@ -178,12 +342,7 @@ public class LegacyClientHttp1Tests {
         })
         val res = run {
             val client = Client.builder(TokioExecutor.new()).build(DebugConnector.withHttpAndCloses(HttpConnector.new(), closesTx))
-            val req =
-                Request
-                    .builder()
-                    .uri((RustAllocString.from("http://$addr/a")).asStr())
-                    .body(Empty.new())
-                    .unwrap()
+            val req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
             client.request(req).map({ error("unreachable") })
         }
         select(res, rx1)
@@ -199,7 +358,7 @@ public class LegacyClientHttp1Tests {
         val server = TcpListener.bind("127.0.0.1:0").unwrap()
         val addr = server.localAddr().unwrap()
         val (closesTx, closes) = channel(10)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
         val (clientDropTx, clientDropRx) = io.github.kotlinmania.rustlang.std.sync.mpsc.channel<Unit>()
         spawn({
             var sock = server.accept().unwrap().first
@@ -216,12 +375,7 @@ public class LegacyClientHttp1Tests {
         val rx = rx1
         val res = run {
             val client = Client.builder(TokioExecutor.new()).build(DebugConnector.withHttpAndCloses(HttpConnector.new(), closesTx))
-            val req =
-                Request
-                    .builder()
-                    .uri((RustAllocString.from("http://$addr/a")).asStr())
-                    .body(Empty.new())
-                    .unwrap()
+            val req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
             // notably, haven't read body yet
             client.request(req)
         }
@@ -241,7 +395,7 @@ public class LegacyClientHttp1Tests {
         val server = TcpListener.bind("127.0.0.1:0").unwrap()
         val addr = server.localAddr().unwrap()
         val (closesTx, closes) = channel(10)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
         val (tx2, rx2) = io.github.kotlinmania.rustlang.std.sync.mpsc.channel<Unit>()
         spawn({
             var sock = server.accept().unwrap().first
@@ -256,16 +410,10 @@ public class LegacyClientHttp1Tests {
             rx2.recv()
         })
         val client = Client.builder(TokioExecutor.new()).poolMaxIdlePerHost(0).build(DebugConnector.withHttpAndCloses(HttpConnector.new(), closesTx))
-        val req =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(Empty.new())
-                .unwrap()
-        val res =
-            client.request(req).mapOk({ res ->
-                check(res.status() == StatusCode.OK)
-            })
+        val req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
+        val res = client.request(req).mapOk({ res ->
+            check(res.status() == StatusCode.OK)
+        })
         val rx = rx1
         val (res1, _) = join(res, rx)
         res1.unwrap()
@@ -281,7 +429,7 @@ public class LegacyClientHttp1Tests {
         val server = TcpListener.bind("127.0.0.1:0").unwrap()
         val addr = server.localAddr().unwrap()
         val (closesTx, closes) = channel(10)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
         spawn({
             var sock = server.accept().unwrap().first
             sock.setReadTimeout(Duration.fromSecs(5uL)).unwrap()
@@ -292,16 +440,10 @@ public class LegacyClientHttp1Tests {
             tx1.send(Unit)
         })
         val client = Client.builder(TokioExecutor.new()).build(DebugConnector.withHttpAndCloses(HttpConnector.new(), closesTx))
-        val req =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(Empty.new())
-                .unwrap()
-        val res =
-            client.request(req).mapOk({ res ->
-                check(res.status() == StatusCode.OK)
-            })
+        val req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
+        val res = client.request(req).mapOk({ res ->
+            check(res.status() == StatusCode.OK)
+        })
         val rx = rx1
         val (res1, _) = join(res, rx)
         res1.unwrap()
@@ -315,18 +457,13 @@ public class LegacyClientHttp1Tests {
         // We especially don't want connects() triggered if there's
         // idle connections that the Checkout would have found
         tryInit()
-        runtime()
+        val rt = runtime()
         val connector = DebugConnector.new()
         val connects = connector.connects.clone()
         val client = Client.builder(TokioExecutor.new()).build(connector)
         check(connects.load(Ordering.Relaxed) == 0)
-        val req =
-            Request
-                .builder()
-                .uri("http://hyper.local/a")
-                .body(Empty.new())
-                .unwrap()
-        client.request(req)
+        val req = Request.builder().uri("http://hyper.local/a").body(Empty.new()).unwrap()
+        val fut = client.request(req)
         // internal Connect.connect should have been lazy, and not
         // triggered an actual connect yet.
         check(connects.load(Ordering.Relaxed) == 0)
@@ -341,8 +478,8 @@ public class LegacyClientHttp1Tests {
         val connector = DebugConnector.new()
         val connects = connector.connects.clone()
         val client = Client.builder(TokioExecutor.new()).build(connector)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
-        val (tx2, rx2) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
+        val (tx2, rx2) = Oneshot.channel()
         spawn({
             var sock = server.accept().unwrap().first
             // drop(server);
@@ -361,12 +498,7 @@ public class LegacyClientHttp1Tests {
         })
         check(connects.load(Ordering.SeqCst) == 0)
         val rx = rx1
-        val req =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
         val res = client.request(req)
         rt.blockOn(join(res, rx).map({ r -> r.first })).unwrap()
         check(connects.load(Ordering.SeqCst) == 1)
@@ -374,12 +506,7 @@ public class LegacyClientHttp1Tests {
         // state and back into client pool
         io.github.kotlinmania.rustlang.std.thread.functions.sleep(Duration.fromMillis(50uL))
         val rx3 = rx2
-        val req1 =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/b")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req1 = Request.builder().uri((RustAllocString.from("http://$addr/b")).asStr()).body(Empty.new()).unwrap()
         val res1 = client.request(req1)
         rt.blockOn(join(res1, rx3).map({ r -> r.first })).unwrap()
         check(connects.load(Ordering.SeqCst) == 1)
@@ -395,8 +522,8 @@ public class LegacyClientHttp1Tests {
         val connector = DebugConnector.new()
         val connects = connector.connects.clone()
         val client = Client.builder(TokioExecutor.new()).build(connector)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
-        val (tx2, rx2) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
+        val (tx2, rx2) = Oneshot.channel()
         spawn({
             var sock = server.accept().unwrap().first
             sock.setReadTimeout(Duration.fromSecs(5uL)).unwrap()
@@ -417,23 +544,12 @@ public class LegacyClientHttp1Tests {
         })
         check(connects.load(Ordering.Relaxed) == 0)
         val rx = rx1
-        val req =
-            Request
-                .builder()
-                .method("HEAD")
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req = Request.builder().method("HEAD").uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
         val res = client.request(req)
         rt.blockOn(join(res, rx).map({ r -> r.first })).unwrap()
         check(connects.load(Ordering.Relaxed) == 1)
         val rx3 = rx2
-        val req1 =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/b")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req1 = Request.builder().uri((RustAllocString.from("http://$addr/b")).asStr()).body(Empty.new()).unwrap()
         val res1 = client.request(req1)
         rt.blockOn(join(res1, rx3).map({ r -> r.first })).unwrap()
         check(connects.load(Ordering.Relaxed) == 2)
@@ -448,8 +564,8 @@ public class LegacyClientHttp1Tests {
         val connector = DebugConnector.withHttpAndCloses(HttpConnector.new(), closesTx)
         val connects = connector.connects.clone()
         val client = Client.builder(TokioExecutor.new()).build(connector.clone())
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
-        val (tx2, rx2) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
+        val (tx2, rx2) = Oneshot.channel()
         val (tx3, rx3) = io.github.kotlinmania.rustlang.std.sync.mpsc.channel<Unit>()
         spawn({
             var sock = server.accept().unwrap().first
@@ -467,24 +583,15 @@ public class LegacyClientHttp1Tests {
             rx3.recv()
         })
         check(connects.load(Ordering.Relaxed) == 0)
-        val delayedBody =
-            rx1
-                .then({ Box.pin(sleep(Duration.fromMillis(200uL))) })
-                .map({ Result.Ok<Any?, Unit>(Frame.data("hello a".encodeToByteArray())) }).mapErr({
-                error("rx1")
+        val delayedBody = rx1
+            .then({ Box.pin(sleep(Duration.fromMillis(200uL))) }).map({ Result.Ok<Any?, Unit>(Frame.data("hello a".encodeToByteArray())) }).mapErr({
+                return error("rx1")
             })
-                .intoStream()
-        val req =
-            Request
-                .builder()
-                .method("POST")
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(StreamBody.new(delayedBody))
-                .unwrap()
-        val res =
-            client.request(req).mapOk({ res ->
-                check(res.status() == StatusCode.OK)
-            })
+            .intoStream()
+        val req = Request.builder().method("POST").uri((RustAllocString.from("http://$addr/a")).asStr()).body(StreamBody.new(delayedBody)).unwrap()
+        val res = client.request(req).mapOk({ res ->
+            check(res.status() == StatusCode.OK)
+        })
         join(res, rx2).first.unwrap()
         pollFn({ ctx ->
             check(Pin.new(closes).pollNext(ctx).isPending())
@@ -509,8 +616,8 @@ public class LegacyClientHttp1Tests {
         val connector = DebugConnector.new()
         val connects = connector.connects.clone()
         val client = Client.builder(TokioExecutor.new()).build(connector)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
-        val (tx2, rx2) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
+        val (tx2, rx2) = Oneshot.channel()
         spawn({
             var sock = server.accept().unwrap().first
             // drop(server);
@@ -529,12 +636,7 @@ public class LegacyClientHttp1Tests {
         })
         check(connects.load(Ordering.SeqCst) == 0)
         val rx = rx1
-        val req =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
         val fut = client.request(req)
         val resp = join(fut, rx).map({ r -> r.first }).unwrap()
         check(connects.load(Ordering.SeqCst) == 1)
@@ -547,12 +649,7 @@ public class LegacyClientHttp1Tests {
         // state and back into client pool
         sleep(Duration.fromMillis(50uL))
         val rx3 = rx2
-        val req1 =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/b")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req1 = Request.builder().uri((RustAllocString.from("http://$addr/b")).asStr()).body(Empty.new()).unwrap()
         val fut1 = client.request(req1)
         join(fut1, rx3).map({ r -> r.first }).unwrap()
         check(connects.load(Ordering.SeqCst) == 1)
@@ -567,7 +664,7 @@ public class LegacyClientHttp1Tests {
         val rt = runtime()
         val connector = DebugConnector.new().proxy()
         val client = Client.builder(TokioExecutor.new()).build(connector)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
         spawn({
             var sock = server.accept().unwrap().first
             // drop(server);
@@ -581,12 +678,7 @@ public class LegacyClientHttp1Tests {
             tx1.send(Unit)
         })
         val rx = rx1
-        val req =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/foo/bar")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req = Request.builder().uri((RustAllocString.from("http://$addr/foo/bar")).asStr()).body(Empty.new()).unwrap()
         val res = client.request(req)
         rt.blockOn(join(res, rx).map({ r -> r.first })).unwrap()
     }
@@ -599,7 +691,7 @@ public class LegacyClientHttp1Tests {
         val rt = runtime()
         val connector = DebugConnector.new().proxy()
         val client = Client.builder(TokioExecutor.new()).build(connector)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
         spawn({
             var sock = server.accept().unwrap().first
             // drop(server);
@@ -613,13 +705,7 @@ public class LegacyClientHttp1Tests {
             tx1.send(Unit)
         })
         val rx = rx1
-        val req =
-            Request
-                .builder()
-                .method("CONNECT")
-                .uri((RustAllocString.from("http://$addr/useless/path")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req = Request.builder().method("CONNECT").uri((RustAllocString.from("http://$addr/useless/path")).asStr()).body(Empty.new()).unwrap()
         val res = client.request(req)
         rt.blockOn(join(res, rx).map({ r -> r.first })).unwrap()
     }
@@ -632,7 +718,7 @@ public class LegacyClientHttp1Tests {
         val rt = runtime()
         val connector = DebugConnector.new()
         val client = Client.builder(TokioExecutor.new()).build(connector)
-        val (tx1, rx1) = io.github.kotlinmania.futureschannel.oneshot.channel()
+        val (tx1, rx1) = Oneshot.channel()
         spawn({
             var sock = server.accept().unwrap().first
             sock.setReadTimeout(Duration.fromSecs(5uL)).unwrap()
@@ -646,20 +732,14 @@ public class LegacyClientHttp1Tests {
             sock.writeAll("bar=foo".encodeToByteArray()).expect("write 2")
         })
         val rx = rx1
-        val req =
-            Request
-                .builder()
-                .method("GET")
-                .uri((RustAllocString.from("http://$addr/up")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        val req = Request.builder().method("GET").uri((RustAllocString.from("http://$addr/up")).asStr()).body(Empty.new()).unwrap()
         val res = client.request(req)
         val res1 = rt.blockOn(join(res, rx).map({ r -> r.first })).unwrap()
         check(res1.status() == 101)
         val upgraded = rt.blockOn(on(res1)).expect("on_upgrade")
         val parts = upgraded.downcast<DebugStream>().unwrap()
         check(s(parts.readBuf) == "foobar=ready")
-        val io = parts.io
+        var io = parts.io
         rt.blockOn(io.writeAll("foo=bar".encodeToByteArray())).unwrap()
         val vec = Vec.new()
         rt.blockOn(io.readToEnd(vec)).unwrap()
@@ -682,12 +762,7 @@ public class LegacyClientHttp1Tests {
             sock.read(buf).expect("read 1")
             sock.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".encodeToByteArray()).expect("write 1")
         })
-        var req =
-            Request
-                .builder()
-                .uri((RustAllocString.from("http://$addr/a")).asStr())
-                .body(Empty.new())
-                .unwrap()
+        var req = Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
         val capturedConn = captureConnection(req)
         rt.blockOn(client.request(req)).expect("200 OK")
         check(capturedConn.connectionMetadata() != null)
@@ -707,7 +782,7 @@ public class LegacyClientHttp1Tests {
         val numConnsTracker = numConns.clone()
         spawn({
             while (true) {
-                val sock = server.accept().unwrap().first
+                var sock = server.accept().unwrap().first
                 numConnsTracker.fetchAdd(1, Ordering.Relaxed)
                 val numRequestsTracker1 = numRequestsTracker.clone()
                 spawn({
@@ -723,15 +798,10 @@ public class LegacyClientHttp1Tests {
                 })
             }
         })
-        val makeRequest =
-            {
-                Request
-                    .builder()
-                    .uri((RustAllocString.from("http://$addr/a")).asStr())
-                    .body(Empty.new())
-                    .unwrap()
-            }
-        val req = makeRequest()
+        val makeRequest = {
+            Request.builder().uri((RustAllocString.from("http://$addr/a")).asStr()).body(Empty.new()).unwrap()
+        }
+        var req = makeRequest()
         val capturedConn = captureConnection(req)
         rt.blockOn(client.request(req)).expect("200 OK")
         check(numConns.load(Ordering.SeqCst) == 1)
@@ -741,11 +811,7 @@ public class LegacyClientHttp1Tests {
         // Before poisoning the connection is reused
         check(numConns.load(Ordering.SeqCst) == 1)
         check(numRequests.load(Ordering.SeqCst) == 3)
-        capturedConn
-            .connectionMetadata()
-            .asRef()
-            .unwrap()
-            .poison()
+        capturedConn.connectionMetadata().asRef().unwrap().poison()
         rt.blockOn(client.request(makeRequest())).expect("200 OK")
         // After poisoning, a new connection is established
         check(numConns.load(Ordering.SeqCst) == 2)

@@ -130,6 +130,7 @@ hyper-util-kotlin-client-proxy-featureTest = [
   "base64-kotlin",
   "http-kotlin",
   "rust-lang-kotlin",
+  "tokio-kotlin",
 ]
 hyper-util-kotlin-tracing-featureMain = [
   "hyper-kotlin",
@@ -156,4 +157,17 @@ hyper-util-kotlin-service-featureMain = [
 ]
 hyper-util-kotlin-client-legacy-or-service-featureMain = [
   "rust-lang-kotlin",
+]
+hyper-util-kotlin-http1-featureTest = [
+  "hyper-kotlin",
+  "rust-lang-kotlin",
+  "tokio-kotlin",
+  "tokio-test-kotlin",
+]
+hyper-util-kotlin-http2-featureTest = [
+  "bytes-kotlin",
+  "http-kotlin",
+  "hyper-kotlin",
+  "rust-lang-kotlin",
+  "tokio-kotlin",
 ]

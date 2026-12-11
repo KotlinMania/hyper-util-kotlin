@@ -1,5 +1,5 @@
 // port-lint: tests tests/legacy_client_connection_regression.rs
-package io.github.kotlinmania.hyperutil.legacyclientconnectionregression
+package io.github.kotlinmania.hyperutil.tests.legacyclientconnectionregression
 
 import io.github.kotlinmania.httpbodyutil.Empty
 import io.github.kotlinmania.hyper.Request
@@ -8,7 +8,11 @@ import io.github.kotlinmania.hyper.body.Bytes
 import io.github.kotlinmania.hyper.rt.io.Read
 import io.github.kotlinmania.hyper.rt.io.ReadBufCursor
 import io.github.kotlinmania.hyper.rt.io.Write
-import io.github.kotlinmania.hyperutil.Rt
+import io.github.kotlinmania.hyperutil.client.legacy.Client
+import io.github.kotlinmania.hyperutil.client.legacy.connect.Connected
+import io.github.kotlinmania.hyperutil.client.legacy.connect.Connection
+import io.github.kotlinmania.hyperutil.rt.TokioExecutor
+import io.github.kotlinmania.hyperutil.rt.TokioIo
 import io.github.kotlinmania.rustlang.alloc.boxed.pin
 import io.github.kotlinmania.rustlang.core.clone.clone
 import io.github.kotlinmania.rustlang.core.io.error.ErrorKind
@@ -30,13 +34,15 @@ import io.github.kotlinmania.tokiotest.io.Builder
 import io.github.kotlinmania.tokiotest.io.Mock
 import io.github.kotlinmania.towerservice.Service
 
-public typealias Response = io.github.kotlinmania.hyperutil.MockConnection
+public typealias Response = MockConnection
 
 public typealias Error = io.github.kotlinmania.rustlang.core.io.error.Error
 
 public typealias Future = Pin<Future<Result<Response, Error>>>
 
-internal fun errorChain(error: Error): Iterator<Error> = successors(error, { error1 -> error1.source() })
+internal fun errorChain(error: Error): Iterator<Error> {
+    return successors(error, { error1 -> error1.source() })
+}
 
 // Helper function to debug byte slices by attempting to interpret them as UTF-8.
 // If the bytes are valid UTF-8, they are printed as a string; otherwise, they are
@@ -60,7 +66,7 @@ internal fun debugBytes(bytes: List<UByte>, label: String) {
 // Implements hyper.rt.Read, hyper.rt.Write, and hyperUtil.client.legacy.connect.Connection
 // traits to simulate I/O operations. Uses tokioTest.io.Mock for controlled I/O behavior.
 public open class MockConnection internal constructor(
-    innerCtorArg: Rt.TokioIo<Mock>,
+    innerCtorArg: TokioIo<Mock>,
     // Atomic flag to signal a connection failure, controlling pollRead behavior.
     public var failed: AtomicBool,
     // The error to return when failed=true, simulating an I/O failure.
@@ -72,7 +78,7 @@ public open class MockConnection internal constructor(
     Write<MockConnection>,
     Connection {
     // The underlying mock I/O object, wrapped in hyperUtil.rt.TokioIo for compatibility.
-    public var inner: Rt.TokioIo<Mock> = innerCtorArg
+    public var inner: TokioIo<Mock> = innerCtorArg
         internal set
 
     // Optional channel to signal unexpected writes, used for debugging.
@@ -171,11 +177,13 @@ public open class MockConnection internal constructor(
     // Required for hyper to use MockConnection as a valid connection.
     // Returns metadata about the connection.
     // In this case, a default Connected object indicating a new connection.
-    public open fun connected(): Connected = client.legacy.connect.Connected.new()
+    public open fun connected(): Connected {
+        return Connected.new()
+    }
 
     public companion object {
         public operator fun invoke(
-            inner: Rt.TokioIo<Mock>,
+            inner: TokioIo<Mock>,
             failed: AtomicBool,
             error: io.github.kotlinmania.rustlang.core.io.error.Error,
             errorTx: Sender<Unit>?,
@@ -190,7 +198,9 @@ public open class MockConnection internal constructor(
 
         // Constructor for MockConnection, initializing all fields.
         // Takes a mock I/O object, failure flag, error, and optional error channel.
-        public fun new(mock: Mock, failed: AtomicBool, error: io.github.kotlinmania.rustlang.core.io.error.Error, errorTx: Sender<Unit>?): MockConnection = MockConnection(inner = Rt.TokioIo.new(mock), failed = failed, error = error, errorTx = errorTx, bytesWritten = 0)
+        public fun new(mock: Mock, failed: AtomicBool, error: io.github.kotlinmania.rustlang.core.io.error.Error, errorTx: Sender<Unit>?): MockConnection {
+            return MockConnection(inner = TokioIo.new(mock), failed = failed, error = error, errorTx = errorTx, bytesWritten = 0)
+        }
     }
 }
 
@@ -208,13 +218,15 @@ public open class MockConnector(
     // Takes a hyper.Uri and returns a future resolving to a MockConnection.
     // Polls the connector to check if it’s ready to handle a request.
     // Always ready, as we don’t have resource constraints.
-    public open fun pollReady(cx: Context): Poll<Result<Unit, io.github.kotlinmania.rustlang.core.io.error.Error>> = Poll.Ready(Result.Result.Ok(Unit))
+    public open fun pollReady(cx: Context): Poll<Result<Unit, io.github.kotlinmania.rustlang.core.io.error.Error>> {
+        return Poll.Ready(Result.Result.Ok(Unit))
+    }
 
     // Creates a new MockConnection for the given URI.
     // Configures the connection based on ioBuilder and connError.
     public override fun call(req: Uri): Pin<io.github.kotlinmania.rustlang.core.future.future.Future> {
         // Clone the IoBuilder to create a fresh mock I/O object.
-        val ioBuilder = this.ioBuilder.clone()
+        var ioBuilder = this.ioBuilder.clone()
         // Clone the optional connection error for this call.
         val connError = this.connError
         // Return a pinned future that creates the MockConnection.
@@ -226,28 +238,26 @@ public open class MockConnector(
             val failed = AtomicBool.new(false)
             // Set the default error for non-failure cases.
             // Used when connError is None, simulating a clean EOF or connection close.
-            val error =
-                if (connError != null) {
-                    val err = connError
-                    err.clone()
-                } else {
-                    io.github.kotlinmania.rustlang.core.io.error.Error.new(ErrorKind.BrokenPipe, "connection closed")
-                }
+            val error = if (connError != null) {
+                val err = connError
+                err.clone()
+            } else {
+                io.github.kotlinmania.rustlang.core.io.error.Error.new(ErrorKind.BrokenPipe, "connection closed")
+            }
             // Create an mpsc channel for signaling unexpected writes, if connError is set.
             // This helps debug cases where writes occur despite an expected failure.
-            val errorTx =
-                if (connError != null) {
-                    // Create a channel with a buffer of 1 for signaling writes.
-                    var (tx, rx) = channel<Unit>(1)
-                    // Spawn a task to log unexpected writes when received.
-                    spawn(if (rx.recv() != null) {
-                        // Log the unexpected write for debugging.
-                        println("Unexpected write occurred")
-                    })
-                    tx
-                } else {
-                    null
-                }
+            val errorTx = if (connError != null) {
+                // Create a channel with a buffer of 1 for signaling writes.
+                var (tx, rx) = channel<Unit>(1)
+                // Spawn a task to log unexpected writes when received.
+                spawn(if (rx.recv() != null) {
+                    // Log the unexpected write for debugging.
+                    println("Unexpected write occurred")
+                })
+                tx
+            } else {
+                null
+            }
             // If a connection error is provided, mark the connection as failed.
             // This causes pollRead to return the error immediately.
             if (connError != null) {
@@ -258,13 +268,15 @@ public open class MockConnector(
                 println("Simulated conn task error: $errClone")
             }
             // Create and return the MockConnection with all configured components.
-            Result.Result.Ok(io.github.kotlinmania.hyperutil.MockConnection.new(mock, failed, error, errorTx))
+            Result.Result.Ok(MockConnection.new(mock, failed, error, errorTx))
         })
     }
 
     public companion object {
         // Constructor for MockConnector, initializing the IoBuilder and optional error.
-        public fun new(ioBuilder: Builder, connError: io.github.kotlinmania.rustlang.core.io.error.Error?): MockConnector = MockConnector(ioBuilder = ioBuilder, connError = connError)
+        public fun new(ioBuilder: Builder, connError: io.github.kotlinmania.rustlang.core.io.error.Error?): MockConnector {
+            return MockConnector(ioBuilder = ioBuilder, connError = connError)
+        }
     }
 }
 
@@ -285,20 +297,13 @@ public class LegacyClientConnectionRegressionTests {
         val ioBuilder = Builder.new()
         // Create a MockConnector with the error to simulate a failed connection.
         // The error will set failed=true in MockConnection.
-        val connector = io.github.kotlinmania.hyperutil.MockConnector.new(ioBuilder, ioError.clone())
+        val connector = MockConnector.new(ioBuilder, ioError.clone())
         // Build the hyper client with TokioExecutor and our connector.
         // poolMaxIdlePerHost(0) disables connection pooling for a fresh connection.
-        val client = client.legacy.Client.builder(Rt.TokioExecutor.new()).poolMaxIdlePerHost(0).build<Empty<Bytes>>(connector)
+        val client = Client.builder(TokioExecutor.new()).poolMaxIdlePerHost(0).build<Empty<Bytes>>(connector)
         // Build a GET request to a mock URI with custom headers.
         // Uses mixed-case headers to match your style, ensuring case-insensitive handling.
-        val request =
-            Request
-                .builder()
-                .uri("http://mocked")
-                .header("hoSt", "mocked")
-                .header("conNection", "close")
-                .body(Empty.new())
-                .expect("failed to build request")
+        val request = Request.builder().uri("http://mocked").header("hoSt", "mocked").header("conNection", "close").body(Empty.new()).expect("failed to build request")
         // Send the request and capture the result.
         // Expect it to fail due to the simulated connection error.
         val result = client.request(request)
@@ -326,21 +331,14 @@ public class LegacyClientConnectionRegressionTests {
         val ioBuilder = Builder.new()
         // Create MockConnector with no error (connError=None).
         // Keeps failed=false in MockConnection, so pollRead delegates to the mock’s EOF.
-        val connector = io.github.kotlinmania.hyperutil.MockConnector.new(ioBuilder, null)
+        val connector = MockConnector.new(ioBuilder, null)
         // Build the hyper client with TokioExecutor and our connector.
         // poolMaxIdlePerHost(0) disables pooling for a fresh connection.
-        val client = client.legacy.Client.builder(Rt.TokioExecutor.new()).poolMaxIdlePerHost(0).build<Empty<Bytes>>(connector)
+        val client = Client.builder(TokioExecutor.new()).poolMaxIdlePerHost(0).build<Empty<Bytes>>(connector)
         // Build a GET request to a mock URI with headers.
         // Uses mixed-case headers to match testConnectionErrorPropagationPr184.
         // Empty body ensures focus on response parsing failure.
-        val request =
-            Request
-                .builder()
-                .uri("http://mocked")
-                .header("hoSt", "mocked")
-                .header("conNection", "close")
-                .body(Empty.new())
-                .expect("failed to build request")
+        val request = Request.builder().uri("http://mocked").header("hoSt", "mocked").header("conNection", "close").body(Empty.new()).expect("failed to build request")
         // Send the request and capture the result.
         // Expect failure due to EOF causing IncompleteMessage.
         val result = client.request(request)
@@ -365,27 +363,20 @@ public class LegacyClientConnectionRegressionTests {
         val expectedRequest = "GET / HTTP/1.1\r\nhost: mocked\r\nconnection: close\r\n\r\n".encodeToByteArray()
         // Create an IoBuilder to simulate the server’s I/O behavior.
         // Expect the client to write the request and read the response.
-        val ioBuilder = Builder.new()
+        var ioBuilder = Builder.new()
         // Configure the IoBuilder to expect the request and provide the response.
         ioBuilder.write(expectedRequest).read(response)
         // Finalize the IoBuilder for use in the connector.
         val ioBuilder1 = ioBuilder
         // Create a MockConnector with no error (connError=None).
         // Ensures failed=false, allowing normal I/O operations.
-        val connector = io.github.kotlinmania.hyperutil.MockConnector.new(ioBuilder1, null)
+        val connector = MockConnector.new(ioBuilder1, null)
         // Build the hyper client with TokioExecutor and our connector.
         // poolMaxIdlePerHost(0) ensures a fresh connection.
-        val client = client.legacy.Client.builder(Rt.TokioExecutor.new()).poolMaxIdlePerHost(0).build<Empty<Bytes>>(connector)
+        val client = Client.builder(TokioExecutor.new()).poolMaxIdlePerHost(0).build<Empty<Bytes>>(connector)
         // Build a GET request to a mock URI with headers.
         // Uses mixed-case headers to match your style and verify case-insensitive handling.
-        val request =
-            Request
-                .builder()
-                .uri("http://mocked")
-                .header("hOst", "mocked")
-                .header("coNnection", "close")
-                .body(Empty.new())
-                .expect("failed to build request")
+        val request = Request.builder().uri("http://mocked").header("hOst", "mocked").header("coNnection", "close").body(Empty.new()).expect("failed to build request")
         // Send the request and capture the response.
         // Expect a successful response due to the configured IoBuilder.
         val response1 = client.request(request).expect("request should succeed")
