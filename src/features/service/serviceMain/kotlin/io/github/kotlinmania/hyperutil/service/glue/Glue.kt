@@ -1,7 +1,7 @@
 // port-lint: source service/glue.rs
 package io.github.kotlinmania.hyperutil.service.glue
 
-import io.github.kotlinmania.hyperutil.service.oneshot.Oneshot
+import io.github.kotlinmania.hyperutil.service.Oneshot
 import io.github.kotlinmania.pinprojectlite.pinProject
 import io.github.kotlinmania.rustlang.core.clone.clone
 import io.github.kotlinmania.rustlang.core.error.Error

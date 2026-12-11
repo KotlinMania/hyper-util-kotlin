@@ -23,22 +23,29 @@ import io.github.kotlinmania.hyper.header.HeaderValue
 import io.github.kotlinmania.hyper.rt.Executor
 import io.github.kotlinmania.hyper.rt.timer.Timer
 import io.github.kotlinmania.hyper.service.util.Response
+import io.github.kotlinmania.hyperutil.client.legacy.connect.Alpn
 import io.github.kotlinmania.hyperutil.client.legacy.connect.Connect
 import io.github.kotlinmania.hyperutil.client.legacy.connect.Connected
+import io.github.kotlinmania.hyperutil.client.legacy.connect.Internal
 import io.github.kotlinmania.hyperutil.client.legacy.connect.capture.CaptureConnectionExtension
 import io.github.kotlinmania.hyperutil.client.legacy.exec.Exec
 import io.github.kotlinmania.hyperutil.client.legacy.exec.execute
+import io.github.kotlinmania.hyperutil.client.legacy.lazy.hyperLazy
+import io.github.kotlinmania.hyperutil.client.legacy.lazy.started
 import io.github.kotlinmania.hyperutil.client.legacy.pool.Pool
 import io.github.kotlinmania.hyperutil.client.legacy.pool.Poolable
 import io.github.kotlinmania.hyperutil.client.legacy.pool.Pooled
 import io.github.kotlinmania.hyperutil.client.legacy.pool.Reservation
 import io.github.kotlinmania.hyperutil.client.legacy.pool.Ver
 import io.github.kotlinmania.hyperutil.client.legacy.pool.checkout
+import io.github.kotlinmania.hyperutil.client.legacy.pool.connecting
+import io.github.kotlinmania.hyperutil.client.legacy.pool.pooled
 import io.github.kotlinmania.rustlang.alloc.boxed.pin
 import io.github.kotlinmania.rustlang.alloc.string.RustAllocString
 import io.github.kotlinmania.rustlang.core.clone.clone
 import io.github.kotlinmania.rustlang.core.fmt.DebugStruct
 import io.github.kotlinmania.rustlang.core.fmt.DebugTuple
+import io.github.kotlinmania.rustlang.core.future.future.Future
 import io.github.kotlinmania.rustlang.core.mem.drop
 import io.github.kotlinmania.rustlang.core.mem.take
 import io.github.kotlinmania.rustlang.core.pin.Pin
@@ -53,6 +60,7 @@ import io.github.kotlinmania.tracing.debug
 import io.github.kotlinmania.tracing.trace
 import io.github.kotlinmania.tracing.warn
 import io.github.kotlinmania.hyper.client.dispatch.TrySendError as ConnTrySendError
+import io.github.kotlinmania.hyperutil.client.legacy.lazy.Started as Lazy
 import io.github.kotlinmania.rustlang.core.error.Error as StdError
 
 // The legacy HTTP Client from 0.14.x
@@ -119,6 +127,7 @@ public open class Config(
 public open class Error(
     public var kind: ErrorKind,
     internal var source: StdError?,
+    internal var connectInfo: Connected?,
 ) : StdError {
     // ==== impl Error ====
     public open fun fmt(f: StringBuilder): Result<Unit, io.github.kotlinmania.rustlang.core.fmt.Error> {
@@ -153,6 +162,13 @@ public open class Error(
             ErrorKind.Connect -> true
             else -> false
         }
+
+    /**
+     * Returns the info of the client connection on which this error occurred.
+     */
+    public open fun connectInfo(): Connected? = this.connectInfo
+
+    public open fun withConnectInfo(connectInfo: Connected): Error = this.let { structBase0 -> Error(kind = structBase0.kind, source = structBase0.source, connectInfo = connectInfo) }
 
     public open fun isCanceled(): Boolean =
         when (this.kind) {
@@ -292,14 +308,14 @@ public fun <E> Client.Companion.builder(executor: E): Builder where E : Executor
  * val future = client.get(Uri.fromStatic("http://httpbin.org/ip"))
  * ```
  */
-public fun <C, B> Client<C, B>.get(uri: Uri, defaultBFn: () -> B): ResponseFuture where B : Body {
+public fun <C, B> Client<C, B>.get(uri: Uri, connectCFn: (C, Internal, Uri) -> Future, defaultBFn: () -> B): ResponseFuture where B : Body {
     val body = defaultBFn()
     if (!body.isEndStream()) {
         warn("default Body used for get() does not return true for is_end_stream")
     }
     val req = Request.new(body)
     req.uriMut() = uri
-    return this.request(req)
+    return this.request(req, connectCFn)
 }
 
 /**
@@ -320,7 +336,7 @@ public fun <C, B> Client<C, B>.get(uri: Uri, defaultBFn: () -> B): ResponseFutur
  * val future = client.request(req)
  * ```
  */
-public fun <C, B> Client<C, B>.request(req: Request<B>): ResponseFuture where B : Body {
+public fun <C, B> Client<C, B>.request(req: Request<B>, connectCFn: (C, Internal, Uri) -> Future): ResponseFuture where B : Body {
     val isHttpConnect = req.method() == Method.Connect
     when (val matchVal = req.version()) {
         Version.HTTP_11 -> Unit
@@ -348,15 +364,15 @@ public fun <C, B> Client<C, B>.request(req: Request<B>): ResponseFuture where B 
                 return ResponseFuture.new(err(err))
             } }
         }
-    return ResponseFuture.new(this.clone().sendRequest(req, poolKey))
+    return ResponseFuture.new(this.clone().sendRequest(req, poolKey, connectCFn))
 }
 
-public fun <C, B> Client<C, B>.sendRequest(req: Request<B>, poolKey: PoolKey): Result<Response<Incoming>, Error> where B : Body {
+public fun <C, B> Client<C, B>.sendRequest(req: Request<B>, poolKey: PoolKey, connectCFn: (C, Internal, Uri) -> Future): Result<Response<Incoming>, Error> where B : Body {
     var req1 = req
     val uri = req1.uri().clone()
     while (true) {
         req1 = run {
-            val matchVal = this.trySendRequest(req1, poolKey.clone())
+            val matchVal = this.trySendRequest(req1, poolKey.clone(), connectCFn)
             when {
                 matchVal is Result.Ok -> {
                     val resp = matchVal.okValue()
@@ -387,8 +403,8 @@ public fun <C, B> Client<C, B>.sendRequest(req: Request<B>, poolKey: PoolKey): R
     }
 }
 
-public fun <C, B> Client<C, B>.trySendRequest(req: Request<B>, poolKey: PoolKey): Result<Response<Incoming>, TrySendError<B>> where B : Body {
-    val pooled = when (val tryResult = this.connectionFor(poolKey).mapErr({ TrySendError.Nope(it) })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Response<Incoming>, TrySendError<B>>(tryResult.errValue()) }
+public fun <C, B> Client<C, B>.trySendRequest(req: Request<B>, poolKey: PoolKey, connectCFn: (C, Internal, Uri) -> Future): Result<Response<Incoming>, TrySendError<B>> where B : Body {
+    val pooled = when (val tryResult = this.connectionFor(poolKey, connectCFn).mapErr({ TrySendError.Nope(it) })) { is Result.Ok<*, *> -> tryResult.okValue(); is Result.Err<*, *> -> return Result.Err<Response<Incoming>, TrySendError<B>>(tryResult.errValue()) }
     when (val matchVal = req.extensionsMut().getMut<CaptureConnectionExtension>()) {
         null -> {}
         else -> {
@@ -474,10 +490,10 @@ public fun <C, B> Client<C, B>.trySendRequest(req: Request<B>, poolKey: PoolKey)
     return Result.Ok<Response<Incoming>, TrySendError<B>>(res1)
 }
 
-public fun <C, B> Client<C, B>.connectionFor(poolKey: PoolKey): Result<Pooled<PoolClient<B>, PoolKey>, Error> where B : Body {
+public fun <C, B> Client<C, B>.connectionFor(poolKey: PoolKey, connectCFn: (C, Internal, Uri) -> Future): Result<Pooled<PoolClient<B>, PoolKey>, Error> where B : Body {
     while (true) {
         run {
-            val matchVal = this.oneConnectionFor(poolKey.clone())
+            val matchVal = this.oneConnectionFor(poolKey.clone(), connectCFn)
             when {
                 matchVal is Result.Ok -> {
                     val pooled = matchVal.okValue()
@@ -503,10 +519,10 @@ public fun <C, B> Client<C, B>.connectionFor(poolKey: PoolKey): Result<Pooled<Po
     }
 }
 
-public fun <C, B> Client<C, B>.oneConnectionFor(poolKey: PoolKey): Result<Pooled<PoolClient<B>, PoolKey>, ClientConnectError> where B : Body {
+public fun <C, B> Client<C, B>.oneConnectionFor(poolKey: PoolKey, connectCFn: (C, Internal, Uri) -> Future): Result<Pooled<PoolClient<B>, PoolKey>, ClientConnectError> where B : Body {
     // Return a single connection if pooling is not enabled
     if (!this.pool.isEnabled()) {
-        return this.connectTo(poolKey).mapErr({ ClientConnectError.Normal(it) })
+        return this.connectTo(poolKey, connectCFn).mapErr({ ClientConnectError.Normal(it) })
     }
     // This actually races 2 different futures to try to get a ready
     // connection the fastest, and to reduce connection churn.
@@ -522,7 +538,7 @@ public fun <C, B> Client<C, B>.oneConnectionFor(poolKey: PoolKey): Result<Pooled
     // connection future is spawned into the runtime to complete,
     // and then be inserted into the pool as an idle connection.
     val checkout = this.pool.checkout(poolKey.clone())
-    val connect = this.connectTo(poolKey)
+    val connect = this.connectTo(poolKey, connectCFn)
     val isVerH2 = this.config.ver == Ver.Http2
     // The order of the `select` is depended on below...
     return run {
@@ -595,13 +611,80 @@ public fun <C, B> Client<C, B>.oneConnectionFor(poolKey: PoolKey): Result<Pooled
     }
 }
 
+public fun <C, B> Client<C, B>.connectTo(poolKey: PoolKey, connectCFn: (C, Internal, Uri) -> Future): Lazy<Result<Pooled<PoolClient<B>, PoolKey>, Error>> where B : Body {
+    this.exec.clone()
+    val pool = this.pool.clone()
+    val ver = this.config.ver
+    val isVerH2 = ver == Ver.Http2
+    val connector = this.connector.clone()
+    return hyperLazy(closure1@{
+        // Try to take a "connecting lock".
+        //
+        // If the poolKey is for HTTP/2, and there is already a
+        // connection being established, then this can't take a
+        // second lock. The "connectTo" future is Canceled.
+        val connecting =
+            when (val matchVal = pool.connecting(poolKey, ver)) {
+                null -> {
+                    val canceled = Error(kind = ErrorKind.Canceled, source = null, connectInfo = null)
+                    // Note
+                    // Error.newCanceled().with("HTTP/2 connection in progress");
+                    return@closure1 Either.Right(err(canceled))
+                }
+                else -> {
+                    val lock = matchVal
+                    lock
+                }
+            }
+        val dst = domainAsUri(poolKey)
+        Either.Left(connectCFn(connector, Internal(), dst).mapErr({ src -> Error(kind = ErrorKind.Connect, source = src.into(), connectInfo = null) }).andThen(
+            closure2@{ io ->
+                val connected = io.connected()
+                // If ALPN is h2 and we aren't http2Only already,
+                // then we need to convert our pool checkout into
+                // a single HTTP2 one.
+                val connecting1 =
+                    if (connected.alpn == Alpn.H2 && !isVerH2) {
+                        when (val matchVal1 = connecting.alpnH2(pool)) {
+                            null -> {
+                                // Another connection has already upgraded,
+                                // the pool checkout should finish up for us.
+                                val canceled1 = Error(kind = ErrorKind.Canceled, source = "ALPN upgraded to HTTP/2", connectInfo = null)
+                                return@closure2 Either.Right(err(canceled1))
+                            }
+                            else -> {
+                                val lock1 = matchVal1
+                                trace("ALPN negotiated h2, updating pool")
+                                lock1
+                            }
+                        }
+                    } else {
+                        connecting
+                    }
+                val isH2 = isVerH2 || connected.alpn == Alpn.H2
+                Either.Left(Box.pin(run {
+                    val tx =
+                        if (isH2) {
+                            error("http2 feature is not enabled")
+                        } else {
+                            run {
+                                error("http1 feature is not enabled")
+                            }
+                        }
+                    Result.Ok(pool.pooled(connecting1, PoolClient(connInfo = connected, tx = tx)))
+                }))
+            },
+        ))
+    })
+}
+
 public fun <C, B> Client<C, B>.pollReady(arg0: Context): Poll<Result<Unit, Error>> where B : Body = Poll.Ready(Result.Ok<Unit, Any?>(Unit))
 
-public fun <C, B> Client<C, B>.call(req: Request<B>): ResponseFuture where B : Body = this.request(req)
+public fun <C, B> Client<C, B>.call(req: Request<B>, connectCFn: (C, Internal, Uri) -> Future): ResponseFuture where B : Body = this.request(req, connectCFn)
 
 public fun <C, B> Client<C, B>.pollReadyRequestB(arg0: Context): Poll<Result<Unit, Error>> where B : Body = Poll.Ready(Result.Ok<Unit, Any?>(Unit))
 
-public fun <C, B> Client<C, B>.callRequestB(req: Request<B>): ResponseFuture where B : Body = this.request(req)
+public fun <C, B> Client<C, B>.callRequestB(req: Request<B>, connectCFn: (C, Internal, Uri) -> Future): ResponseFuture where B : Body = this.request(req, connectCFn)
 
 // ===== impl PoolClient =====
 // Note: allow() required due to `implementation Trait` leaking types to this lint

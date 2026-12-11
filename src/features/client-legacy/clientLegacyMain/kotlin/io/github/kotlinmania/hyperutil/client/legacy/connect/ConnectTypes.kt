@@ -4,14 +4,13 @@ import io.github.kotlinmania.http.extensions.Extensions
 import io.github.kotlinmania.http.uri.Uri
 import io.github.kotlinmania.hyper.rt.io.Read
 import io.github.kotlinmania.hyper.rt.io.Write
-import io.github.kotlinmania.hyperutil.service.oneshot.Oneshot
+import io.github.kotlinmania.hyperutil.Service
 import io.github.kotlinmania.rustlang.core.error.Error
 import io.github.kotlinmania.rustlang.core.mem.ReprKind
 import io.github.kotlinmania.rustlang.core.mem.StructLayout
 import io.github.kotlinmania.rustlang.core.mem.StructTypeLayout
-import io.github.kotlinmania.towerservice.Service
 
-public typealias Future<S> = Oneshot<S, Uri>
+public typealias Future<S> = Service.Oneshot<S, Uri>
 
 /**
  * Describes a type returned by a connector.
@@ -78,7 +77,7 @@ internal interface ConnectSvc<Connection, Error, out Future> {
     public fun connect(internalOnly: Internal, dst: Uri): Future
 }
 
-internal fun <S, T> S.connect(arg0: Internal, dst: Uri): Oneshot<S, Uri> where S : Service<Uri, T>, T : Read<T>, T : Write<T>, T : Connection = Oneshot.new(this, dst)
+internal fun <S, T> S.connect(arg0: Internal, dst: Uri): Service.Oneshot<S, Uri> where S : io.github.kotlinmania.towerservice.Service<Uri, T>, T : Read<T>, T : Write<T>, T : Connection = Service.Oneshot.new(this, dst)
 
 internal interface Sealed
 

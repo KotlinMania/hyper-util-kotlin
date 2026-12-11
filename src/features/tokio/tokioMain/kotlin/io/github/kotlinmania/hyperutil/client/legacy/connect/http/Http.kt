@@ -15,7 +15,7 @@ import io.github.kotlinmania.hyperutil.client.stripIpv6Brackets
 import io.github.kotlinmania.hyperutil.rt.tokio.TokioIo
 import io.github.kotlinmania.hyperutil.rt.tokio.inner
 import io.github.kotlinmania.hyperutil.rt.tokio.new
-import io.github.kotlinmania.libc.ifNametoindex
+import io.github.kotlinmania.libc.fuchsia.ifNametoindex
 import io.github.kotlinmania.pinprojectlite.pinProject
 import io.github.kotlinmania.rustlang.alloc.boxed.pin
 import io.github.kotlinmania.rustlang.alloc.ffi.cstr.CString
